@@ -1,0 +1,73 @@
+/* CampusLoop identity: midnight navigation, indigo actions and apricot highlights. */
+:root {
+  --ink: #19223d;
+  --indigo: #493bb1;
+  --green: var(--indigo);
+  --muted: #546079;
+  --border: #dce0ed;
+  --paper: #f5f6fc;
+  --tint: #eeedff;
+  --apricot: #ffcb91;
+  --lift: 0 4px 18px rgba(33, 38, 74, .06);
+  color: var(--ink);
+  background: var(--paper);
+  accent-color: var(--indigo);
+}
+body { background: linear-gradient(155deg, #ebedfc, var(--paper) 35rem); }
+aside { background: linear-gradient(165deg, #202945, #191f39 72%); color: white; border-color: #222a46; }
+.logo, .sidebar-user strong { color: #fff; }
+.logo > span:first-child { background: #7466d5; color: white; }
+.logo .dot { color: var(--apricot); }
+.workspace-label, .sidebar-user small { color: #b9c2dc; }
+.nav, .sidebar-user .icon-button { color: #d3d8ed; }
+.nav:hover, .sidebar-user .icon-button:hover { background: #303958; color: white; }
+.nav.active { background: #3d4069; color: white; box-shadow: inset 3px 0 var(--apricot); }
+.nav-count { color: #212742; background: #e0dafe; }
+.sidebar-note { background: #2a3350; border-color: #424b69; color: var(--apricot); }
+.sidebar-note strong { color: white; }
+.sidebar-note p, .sidebar-note > span:last-child { color: #d0d5e9; }
+.sidebar-user { border-color: #414965; }
+header { background: #fff; border-bottom: 1px solid var(--border); }
+.primary, .chip.selected { background: var(--indigo); color: white; border-color: var(--indigo); }
+.primary:hover, .chip.selected:hover { background: #372a91; }
+.secondary, .text-button, .eyebrow.dark { color: var(--indigo); }
+.hero {
+  background: radial-gradient(ellipse at 85% 10%, #52488b 0, transparent 54%), linear-gradient(115deg, #1c2546, #302e63);
+  box-shadow: 0 10px 32px #2625501c;
+}
+.hero h1 { color: white; }
+.hero h1 em, .hero .eyebrow { color: var(--apricot); }
+.hero .eyebrow > span { background: var(--apricot); }
+.hero p, .hero-foot { color: #e0e2f4; }
+.hero .cream { background: var(--apricot); color: #30233b; }
+.hero-share { color: white; border-color: #a8a5c8; }
+.hero-share:hover { background: #494770; }
+.b1 { background: #ffcf9f; color: #492c34; }
+.b2 { background: #c8c1f4; color: #322856; }
+.stats > div, .panel, .filter-row, .market-list, .notification-card { border-color: var(--border); box-shadow: var(--lift); }
+.stat-icon, .avatar { background: var(--tint); color: var(--indigo); }
+.stats > div:nth-child(2) .stat-icon { color: #885126; background: #fff0dd; }
+.stats > div:nth-child(3) .stat-icon { color: #984568; background: #fce8f0; }
+.page-title h1, .section-title h2, .panel h3, .modal h2 { color: var(--ink); }
+.page-title { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.search { background: #f7f8fd; }
+.market-head { background: #eeeff9; color: #515a78; }
+.market-row { border-color: #e5e7f1; color: var(--ink); }
+.market-row:hover { background: #f6f5ff; }
+.market-product small, .market-owner, .muted { color: var(--muted); }
+.market-thumb { background: #eeeafa; color: #594a8e; }
+.market-thumb.art-1, .market-thumb.art-4 { background: #fff0de; color: #82522b; }
+.market-thumb.art-2, .market-thumb.art-5 { background: #e3eef9; color: #3b6283; }
+.market-terms { color: var(--indigo); }
+.activity-nav { background: white; padding: 5px; border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--lift); }
+.activity-nav button { border: 0; border-radius: 8px; color: var(--muted); }
+.activity-nav button:hover { background: #f6f5ff; }
+.activity-nav button.current { background: var(--tint); color: #3c2c99; }
+.activity-nav button span { background: #eceefa; color: #465074; }
+.activity-nav button.current span { background: #dad5fc; color: #38278c; }
+.notification-card.unread { background: #f4f2ff; border-left-color: var(--indigo); }
+.modal-backdrop { background: rgba(21, 24, 48, .60); }
+.modal { color: var(--ink); box-shadow: 0 24px 70px #14183140; }
+.toast { background: #252d4c; color: white; }
+:is(button, a, input, select, textarea):focus-visible { outline: 3px solid #887de1; outline-offset: 2px; }
+.market-row:focus-visible { outline-offset: -3px; }

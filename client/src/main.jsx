@@ -23,7 +23,23 @@ import {
   ArrowRight,
 } from "lucide-react";
 import "./style.css";
+import "./theme.css";
 import { categories, categoryGroups } from "./categories.js";
+const engineeringDepartments = [
+  "Aerospace Engineering", "Agricultural Engineering", "Artificial Intelligence & Data Science",
+  "Artificial Intelligence & Machine Learning", "Automobile Engineering", "Biomedical Engineering",
+  "Biotechnology", "Chemical Engineering", "Civil Engineering", "Computer Engineering",
+  "Computer Science", "Computer Science and Engineering", "Cyber Security", "Data Science",
+  "Electrical Engineering", "Electrical and Electronics Engineering", "Electronics Engineering",
+  "Electronics and Communication Engineering", "Electronics and Telecommunication Engineering",
+  "Engineering Physics", "Environmental Engineering", "Food Technology", "Industrial Engineering",
+  "Information Technology", "Instrumentation Engineering", "Instrumentation and Control Engineering",
+  "Manufacturing Engineering", "Marine Engineering", "Materials Science and Engineering",
+  "Mechanical Engineering", "Mechatronics Engineering", "Metallurgical Engineering",
+  "Mining Engineering", "Petroleum Engineering", "Polymer Engineering", "Production Engineering",
+  "Robotics and Automation", "Textile Engineering", "Textile Technology",
+  "Applied Sciences and Humanities", "First Year Engineering",
+];
 const activityTabs = ["My listings", "Borrowing", "Lending", "Buying", "Selling", "Donations received", "Donations offered"];
 function activityTab(r) {
   if (r.mode === "sell") return r.isOwner ? "Selling" : "Buying";
@@ -634,7 +650,7 @@ function App() {
                     onChange={(e) => setDepartment(e.target.value)}
                   >
                     <option value="">All departments</option>
-                    {[...new Set(items.map((i) => i.department))].map((d) => (
+                    {[...new Set([...engineeringDepartments, ...items.map(i => i.department).filter(Boolean)])].sort((a, b) => a.localeCompare(b)).map((d) => (
                       <option key={d}>{d}</option>
                     ))}
                   </select>
