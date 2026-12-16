@@ -57,3 +57,10 @@ Embedding loans allows single-document atomic reservation without requiring a Mo
 - Session tokens include a version checked against the user record.
 
 All auth endpoints share an IP rate limit. Recovery tokens are random, stored only as SHA-256 hashes, and consumed atomically. Email links use the configured CLIENT_ORIGIN, never the request Host header. See EMAIL_SETUP.md for setup and migration behavior.
+
+## Student features
+
+- PATCH /api/me accepts an optional photo (JPEG, PNG or WebP data URL). An empty string clears a field. The server resizes photos to fit 192 × 192 pixels. Photos appear on public listings.
+- GET /api/wishlist returns the signed-in student's saved listings, newest first. POST and DELETE /api/wishlist/:id save and unsave a listing. Saving does not reserve an item.
+- GET /api/requests/:id/messages returns the latest 50 messages in chronological order. Use ?before=<oldest message ID> for earlier messages. Only the owner and the requester can access this thread.
+- POST /api/requests/:id/messages takes text (1–1000 characters) and clientId (a UUID reused on retry). The recipient gets a notification without message contents. Closed exchanges are read-only.

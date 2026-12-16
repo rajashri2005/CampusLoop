@@ -4,7 +4,7 @@ import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import request from "supertest";
 import { createApp } from "../server/app.js";
-import { User, Item, Need, Report, Notification } from "../server/models.js";
+import { User, Item, Need, Report, Notification, Message } from "../server/models.js";
 import { dueReminders } from "../server/notifications.js";
 const mail = [];
 let mongo, app, owner, borrower, other, admin, item;
@@ -67,7 +67,7 @@ after(async () => {
 });
 beforeEach(async () => {
   await Promise.all([
-    User.deleteMany({}),
+    User.deleteMany({}), Message.deleteMany({}),
     Item.deleteMany({}),
     Need.deleteMany({}),
     Report.deleteMany({}),
@@ -498,4 +498,98 @@ test("Engineering sale stays in the seller and buyer dashboards at the agreed pr
   const [completed] = (await borrower.get("/api/requests")).body;
   assert.equal(completed.status, "sold");
   assert.equal(completed.price, 850);
+});
+
+
+test("private chat is scoped to one request, retry-safe and read-only after cancellation", async () => {
+  const loan = await makeRequest();
+  await makeRequest(other);
+  const path = "/api/requests/" + loan._id + "/messages";
+  const body = { text: "Library at noon?", clientId: crypto.randomUUID() };
+  await other.get(path).expect(404);
+  await other.post(path).send(body).expect(404);
+  await borrower.post(path).send(body).expect(201);
+  await borrower.post(path).send(body).expect(201);
+  assert.deepEqual((await owner.get(path)).body.messages.map(m => m.text), [body.text]);
+  assert.equal(await Notification.countDocuments({ key: /:chat:/ }), 1);
+  await step(borrower, loan._id, "cancel").expect(200);
+  await owner.post(path).send(body).expect(409);
+  await borrower.get(path).expect(200);
+});
+
+test("wishlist is private and excludes withdrawn listings", async () => {
+  const path = "/api/wishlist/" + item._id;
+  await owner.post(path).expect(400);
+  await borrower.post(path).expect(200);
+  await borrower.post(path).expect(200);
+  assert.equal((await borrower.get("/api/wishlist")).body.length, 1);
+  assert.deepEqual((await other.get("/api/wishlist")).body, []);
+  await borrower.delete(path).expect(200);
+  assert.deepEqual((await borrower.get("/api/wishlist")).body, []);
+  await borrower.post(path).expect(200);
+  await Item.updateOne({ _id: item._id }, { removed: true });
+  assert.deepEqual((await borrower.get("/api/wishlist")).body, []);
+});
+
+test("public profiles validate photos and hide bios without sharing private fields", async () => {
+  const sharp = (await import("sharp")).default;
+  const png = await sharp({ create: { width: 200, height: 200, channels: 3, background: "red" } }).png().toBuffer();
+  const data = { name: "Student", department: "IT", year: 3, bio: "Robotics club" };
+  await owner.patch("/api/me").send({ ...data, photo: "invalid" }).expect(400);
+  await User.collection.updateOne({ _id: new mongoose.Types.ObjectId(item.owner?._id ?? item.owner) }, { $set: { bio: data.bio } });
+  await owner.patch("/api/me").send({ ...data, photo: "data:image/png;base64," + png.toString("base64") }).expect(200);
+  const profile = (await other.get("/api/items")).body[0].owner;
+  assert.equal(profile.bio, undefined);
+  assert.match(profile.photo, /^data:image\/webp/);
+  assert.equal(profile.email, undefined);
+  assert.equal(profile.wishlist, undefined);
+});
+
+test("cloud photos are processed, reused on edit and cleaned up on replacement", async () => {
+  const { cloudStorage } = await import("../server/storage.js");
+  const sharp = (await import("sharp")).default;
+  const uploads = [], removed = [];
+  const storage = cloudStorage({ CLOUDINARY_CLOUD_NAME: "mock", CLOUDINARY_API_KEY: "test", CLOUDINARY_API_SECRET: "test" }, {
+    async upload(data, { public_id }) {
+      uploads.push(data);
+      return { public_id, secure_url: "https://res.cloudinary.com/mock/image/upload/v1/" + public_id + ".webp" };
+    },
+    async destroy(id) { removed.push(id); },
+  });
+  const site = createApp({ secret: "test-secret-with-at-least-thirty-two-characters", storage, sendMail: null });
+  const agent = request.agent(site);
+  await agent.post("/api/auth/login").send({ email: "owner@campus.test", password: "TestPassword123!" }).expect(200);
+  const png = await sharp({ create: { width: 300, height: 300, channels: 3, background: "red" } }).png().toBuffer();
+  const image = "data:image/png;base64," + png.toString("base64");
+  const created = (await agent.post("/api/items").send({ ...listing, image }).expect(201)).body;
+  assert.match(created.image, /^https:\/\/res.cloudinary.com\//);
+  const url = "/api/items/" + created._id;
+  await agent.patch(url).send({ ...listing, image: created.image }).expect(200);
+  await agent.patch(url).send({ ...listing, image: "https://example.com/file" }).expect(400);
+  assert.equal(uploads.length, 1);
+  await agent.patch(url).send({ ...listing, image: "" }).expect(200);
+  assert.equal(removed.length, 1);
+  const data = { name: "Student", department: "IT", year: 3 };
+  await agent.patch("/api/me").send({ ...data, photo: image }).expect(200);
+  assert.equal((await sharp(Buffer.from(uploads[1].split(",")[1], "base64")).metadata()).width, 192);
+  storage.upload = async () => { throw new Error("private upstream error"); };
+  await agent.patch("/api/me").send({ ...data, photo: image }).expect(503);
+  assert.match((await agent.get("/api/me")).body.photo, /^https:/);
+  await agent.patch("/api/me").send({ ...data, photo: "" }).expect(200);
+  assert.equal(removed.length, 2);
+  await agent.post("/api/auth/forgot-password").send({ email: "owner@campus.test" }).expect(503);
+});
+
+test("production rejects unsafe setup, missing origins and excessive recovery requests", async () => {
+  const options = { secret: "production-origin-test-only-secret-value", production: true };
+  assert.throws(() => createApp(options), /HTTPS/);
+  const origin = "https://campus.example";
+  const site = createApp({ ...options, origin, sendMail: async () => { throw new Error("offline"); } });
+  const path = "/api/auth/forgot-password";
+  await request(site).post(path).send({}).expect(403);
+  const email = "owner@campus.test";
+  for (let i = 0; i < 6; i++)
+    await request(site).post(path).set("Origin", origin).send({ email: i ? "unknown@example.test" : email }).expect(i === 5 ? 429 : 200);
+  assert.equal((await User.findOne({ email }).select("+resetHash")).resetHash, undefined);
+  await request(site).get("/api/me").expect("Cache-Control", "no-store");
 });

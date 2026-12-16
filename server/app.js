@@ -10,7 +10,7 @@ import { z } from "zod";
 import { randomInt, randomBytes, createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { User, Item, Need, Report, Notification } from "./models.js";
+import { User, Item, Need, Report, Notification, Message } from "./models.js";
 import { notify, dueReminders } from "./notifications.js";
 import { sendAccountMail } from "./mail.js";
 import { categories } from "../client/src/categories.js";
@@ -45,6 +45,7 @@ const publicUser = (u) => ({
   department: u.department,
   year: u.year,
   role: u.role,
+  photo: u.photo || "",
 });
 const active = ["approved", "borrowed", "return-requested"];
 export function createApp({
@@ -53,9 +54,12 @@ export function createApp({
   production = false,
   rateLimits = true,
   sendMail = sendAccountMail,
+  storage = null,
 } = {}) {
   if (!secret || secret.length < 32)
     throw new Error("JWT_SECRET must contain at least 32 characters");
+  if (production && (secret.startsWith("replace-with-") || !origin.startsWith("https://") || new URL(origin).origin !== origin))
+    throw new Error("Set a private JWT_SECRET and a valid HTTPS CLIENT_ORIGIN for production");
   const app = express();
   const allowedOrigins = new Set([origin]);
   const localOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
@@ -81,11 +85,14 @@ export function createApp({
   });
   app.use(
     helmet({
-      contentSecurityPolicy: { directives: { imgSrc: ["'self'", "data:"] } },
+      contentSecurityPolicy: { directives: { imgSrc: ["'self'", "data:", "https://res.cloudinary.com"] } },
     }),
   );
   app.use(express.json({ limit: "4mb" }), cookieParser());
   app.use("/api", (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (production && !["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.get("origin"))
+      return res.status(403).json({ error: "Missing origin" });
     if (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
       req.get("origin") &&
@@ -106,7 +113,7 @@ export function createApp({
     );
   const auth = async (req, res, next) => {
     try {
-      const payload = jwt.verify(req.cookies.session || "", secret);
+      const payload = jwt.verify(req.cookies.session || "", secret, { algorithms: ["HS256"] });
       req.user = await User.findById(payload.id);
       if (!req.user || payload.version !== req.user.sessionVersion)
         fail(401, "Please sign in");
@@ -143,6 +150,11 @@ export function createApp({
         legacyHeaders: false,
       }),
     );
+  if (rateLimits)
+    app.use("/api/auth/forgot-password", rateLimit({
+      windowMs: 900000, limit: 5, standardHeaders: "draft-7", legacyHeaders: false,
+      message: { error: "Too many reset requests. Try again in 15 minutes." },
+    }));
   const strongPassword = z
     .string()
     .min(12)
@@ -165,6 +177,7 @@ export function createApp({
       .email()
       .max(200)
       .parse(req.body.email);
+    if (!sendMail) fail(503, "Email recovery is unavailable. Please contact your campus administrator.");
     const user = await User.findOne({ email });
     if (user) {
       const token = randomBytes(32).toString("hex");
@@ -184,7 +197,9 @@ export function createApp({
           text: `Choose a new password within 30 minutes: ${origin}/#reset=${token}`,
         });
       } catch {
-        /* Use the same public response for every address. */
+        await User.updateOne({ _id: user._id, resetHash: digest(token) },
+          { $unset: { resetHash: 1, resetExpires: 1 } });
+        console.warn("Password reset email failed. Check SMTP delivery.");
       }
     }
     res.json({
@@ -213,6 +228,10 @@ export function createApp({
         400,
         "This reset link has expired or was already used. Request a new one.",
       );
+    if (sendMail) void sendMail({
+      to: user.email, subject: "CampusLoop password changed",
+      text: "Your password was changed and previous sessions were signed out. If this was not you, contact your campus administrator immediately.",
+    }).catch(() => console.warn("Password change email failed."));
     res.clearCookie("session", {
       path: "/",
       httpOnly: true,
@@ -241,11 +260,11 @@ export function createApp({
     });
     session(res, u);
     res.status(201).json(publicUser(u));
-    void sendMail({
+    if (sendMail) void sendMail({
       to: u.email,
       subject: "Successfully registered with CampusLoop",
       text: "Welcome to CampusLoop! Your account is ready to use.",
-    }).catch(() => {});
+    }).catch(() => console.warn("Welcome email failed."));
   });
   app.post("/api/auth/login", async (req, res) => {
     const p = z
@@ -317,15 +336,18 @@ export function createApp({
     if (!notification) fail(404, "Notification not found");
     res.json({ ok: true });
   });
-  app.patch("/api/me", auth, async (req, res) =>
-    res.json(
-      publicUser(
-        await User.findByIdAndUpdate(req.user._id, profile.parse(req.body), {
-          new: true,
-        }),
-      ),
-    ),
-  );
+  app.patch("/api/me", auth, async (req, res) => {
+    const changes = profile.extend({
+      photo: z.string().max(3000000).optional(),
+    }).parse(req.body);
+    const updated = await saveImage(changes, "photo", req.user.photo, async () => {
+      const user = await User.findOneAndUpdate(
+        { _id: req.user._id, photo: req.user.photo ?? null }, changes, { new: true });
+      if (!user) fail(409, "Profile changed. Refresh and try again.");
+      return user;
+    });
+    res.json(publicUser(updated));
+  });
   // Public catalog never exposes borrower identities or pickup codes.
   const catalog = (i) => {
     const o = i.toObject();
@@ -336,6 +358,63 @@ export function createApp({
     delete o.loans;
     return o;
   };
+  app.get("/api/wishlist", auth, async (req, res) => {
+    const items = await Item.find({ _id: { $in: req.user.wishlist }, removed: false })
+      .populate("owner", "name department photo");
+    const byId = new Map(items.map(item => [item.id, item]));
+    res.json(req.user.wishlist.slice().reverse()
+      .map(id => byId.get(String(id))).filter(Boolean).map(catalog));
+  });
+  app.post("/api/wishlist/:id", auth, async (req, res) => {
+    validId(req.params.id);
+    const item = await Item.findOne({ _id: req.params.id, removed: false }).select("owner");
+    if (!item) fail(404, "Listing no longer available");
+    if (same(item.owner, req.user._id)) fail(400, "This is your own listing");
+    await User.updateOne({ _id: req.user._id }, { $addToSet: { wishlist: item._id } });
+    res.json({ ok: true });
+  });
+  app.delete("/api/wishlist/:id", auth, async (req, res) => {
+    validId(req.params.id);
+    await User.updateOne({ _id: req.user._id }, { $pull: { wishlist: req.params.id } });
+    res.json({ ok: true });
+  });
+
+  async function conversation(req, res, next) {
+    validId(req.params.id);
+    const item = await Item.findOne({ "loans._id": req.params.id })
+      .select("owner title loans._id loans.borrower loans.status");
+    const loan = item?.loans.id(req.params.id);
+    if (!loan || (!same(item.owner, req.user._id) && !same(loan.borrower, req.user._id)))
+      fail(404, "Conversation unavailable");
+    res.locals.thread = { item, loan };
+    next();
+  }
+  const threadPath = "/api/requests/:id/messages";
+  app.get(threadPath, auth, conversation, async (req, res) => {
+    const filter = { request: req.params.id };
+    if (req.query.before) {
+      validId(req.query.before);
+      filter._id = { $lt: req.query.before };
+    }
+    const messages = await Message.find(filter).sort({ _id: -1 }).limit(51)
+      .select("text sender createdAt");
+    res.json({ messages: messages.slice(0, 50).reverse(), more: messages.length > 50 });
+  });
+  app.post(threadPath, auth, conversation, async (req, res) => {
+    const { loan, item } = res.locals.thread;
+    if (!["pending", ...active].includes(loan.status)) fail(409, "This exchange has ended");
+    const { text, clientId } = z.object({ text: str(1000), clientId: z.string().uuid() }).parse(req.body);
+    const sender = req.user._id;
+    const message = await Message.findOneAndUpdate(
+      { sender, request: loan._id, clientId },
+      { $setOnInsert: { text } },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+    const recipient = same(sender, item.owner) ? loan.borrower : item.owner;
+    await notify(recipient, loan.id + ":chat:" + message.id,
+      "Message from " + req.user.name, item.title + " - Open conversation");
+    res.status(201).json(message);
+  });
   app.get("/api/items", async (req, res) => {
     const filter = { removed: false };
     if (req.query.category) filter.category = String(req.query.category);
@@ -349,7 +428,7 @@ export function createApp({
             (
               await Item.find({ ...filter, owner: req.user._id }).populate(
                 "owner",
-                "name department",
+                "name department photo",
               )
             ).map(catalog),
           );
@@ -359,7 +438,7 @@ export function createApp({
       });
     }
     let items = await Item.find(filter)
-      .populate("owner", "name department")
+      .populate("owner", "name department photo")
       .sort({ createdAt: -1 })
       .limit(300);
     if (req.query.q) {
@@ -385,10 +464,38 @@ export function createApp({
       ),
     });
   });
-  async function imageData(value) {
+  async function saveImage(data, field, previous, save) {
+    if (data[field] === undefined || data[field] === previous) return save();
+    if (data[field]) {
+      data[field] = field === "photo" ? await imageData(data[field], 192, 192) : await imageData(data[field]);
+      if (storage) {
+        try {
+          data[field] = await storage.upload(data[field]);
+        } catch {
+          fail(503, "Photo upload failed. Please try again.");
+        }
+      }
+    }
+    const cleanup = async url => {
+      if (storage && url?.startsWith("https://"))
+        await storage.remove(url).catch(() => console.warn("Cloud photo cleanup failed."));
+    };
+    let result;
+    try {
+      result = await save();
+    } catch (error) {
+      await cleanup(data[field]);
+      throw error;
+    }
+    await cleanup(previous);
+    return result;
+  }
+  async function imageData(value, width = 1000, height = 800) {
     if (!value) return "";
     if (!/^data:image\/(png|jpeg|webp);base64,/.test(value))
       fail(400, "Upload a PNG, JPEG or WebP image");
+    if (Buffer.byteLength(value.split(",")[1], "base64") > 2 * 1024 * 1024)
+      fail(413, "Image is too large (maximum 2 MB)");
     try {
       return (
         "data:image/webp;base64," +
@@ -397,7 +504,7 @@ export function createApp({
             limitInputPixels: 20000000,
           })
             .rotate()
-            .resize(1000, 800, { fit: "inside", withoutEnlargement: true })
+            .resize(width, height, { fit: "inside", withoutEnlargement: true })
             .webp({ quality: 78 })
             .toBuffer()
         ).toString("base64")
@@ -408,27 +515,24 @@ export function createApp({
   }
   app.post("/api/items", auth, async (req, res) => {
     const p = listing.parse(req.body);
-    p.image = await imageData(p.image);
-    res.status(201).json(await Item.create({ ...p, owner: req.user._id }));
+    const created = await saveImage(p, "image", undefined, () => Item.create({ ...p, owner: req.user._id }));
+    res.status(201).json(created);
   });
   app.patch("/api/items/:id", auth, async (req, res) => {
     validId(req.params.id);
     const p = listing.parse(req.body);
-    p.image = await imageData(p.image);
-    const item = await Item.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        owner: req.user._id,
-        removed: false,
-        loans: {
-          $not: { $elemMatch: { status: { $in: ["pending", ...active] } } },
-        },
-      },
-      p,
-      { new: true },
-    );
-    if (!item)
-      fail(409, "Only your own items without open requests can be edited");
+    const filter = {
+      _id: req.params.id, owner: req.user._id, removed: false,
+      loans: { $not: { $elemMatch: { status: { $in: ["pending", ...active] } } } },
+    };
+    const current = await Item.findOne(filter).select("image");
+    if (!current) fail(409, "Only your own items without open requests can be edited");
+    if (!Object.hasOwn(req.body, "image")) delete p.image;
+    const item = await saveImage(p, "image", current.image, async () => {
+      const updated = await Item.findOneAndUpdate({ ...filter, image: current.image ?? null }, p, { new: true });
+      if (!updated) fail(409, "Listing changed. Refresh and try again.");
+      return updated;
+    });
     res.json(catalog(item));
   });
   app.delete("/api/items/:id", auth, async (req, res) => {
@@ -653,7 +757,7 @@ export function createApp({
   app.get("/api/needs", async (req, res) =>
     res.json(
       await Need.find()
-        .populate("owner", "name department")
+        .populate("owner", "name department photo")
         .populate("offers.owner", "name")
         .populate("offers.item", "title available removed")
         .sort({ createdAt: -1 })

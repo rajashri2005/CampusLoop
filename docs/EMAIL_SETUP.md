@@ -23,7 +23,9 @@ Port 587 requires STARTTLS; port 465 uses TLS immediately. Keep `.env` private; 
 5. Register and check that the dashboard is accessible immediately. With SMTP configured, check the welcome email.
 6. Test Forgot password: request a link, open the email, enter and confirm a strong new password, then sign in. Check spam if needed.
 
-Without SMTP, students can still register and sign in. Password reset links require working email delivery.
+Local development allows immediate sign-in without SMTP and explains when recovery is unavailable. Production startup checks for SMTP settings and an HTTPS origin. Use the exact website origin without a trailing slash. These checks cannot verify inbox delivery.
+
+After a successful reset, check for a password-change alert. No email verification step is required for registration. Recovery is limited to five requests per IP address every 15 minutes. Check the reverse proxy configuration and shared campus network behavior before public rollout.
 
 Previously registered students can sign in with their original email and password.
 

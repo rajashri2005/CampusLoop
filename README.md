@@ -144,10 +144,24 @@ No paid hosting account, external database account or GitHub repository was crea
 
 ## Scope and practical limitations
 
-This is a college-project implementation. Pickup coordination happens through the request message and physical campus handover; there is no chat or SMS. In-app reminders recalculate when data loads; they do not send background alerts. New data appears after an action or page refresh, rather than through live sockets. Pagination and production monitoring are future work. Images and embedded loan history are stored in MongoDB for simplicity; move images to object storage and loans to a separate collection when scaling beyond a small campus pilot.
+CampusLoop supports private request chat, live in-app updates and saved items. Reminders recalculate when data loads. Public launch still needs operational monitoring, backups and testing under expected traffic.
+
+### Photo storage
+
+Local use stores processed WebP photos in MongoDB. To store new photos in Cloudinary, set all three private server variables from your Cloudinary account in the existing ignored `.env` file or hosting secret settings.
+
+- `CLOUDINARY_CLOUD_NAME`
+- `CLOUDINARY_API_KEY`
+- `CLOUDINARY_API_SECRET`
+
+Restart the server. Upload a test photo, check that the new asset appears under `campusloop/` in the provider account and confirm that the photo loads after refreshing the page. Use only images intended for public display. Replacing a managed photo triggers a best-effort deletion of its previous cloud asset. Soft-deleted listings retain their assets for moderation. Existing database photos stay in place. Keep the same cloud account connected while its links are in use. Leaving all three fields blank keeps new images in the database.
 
 The public catalog is intended for one college installation. A multi-college deployment needs campus identity and tenant isolation. Students should not put phone numbers, private addresses or sensitive information in public listings or need posts.
 
 ## Email authentication
 
-Registration and sign-in work without SMTP. See [Email setup](docs/EMAIL_SETUP.md) for welcome messages and password reset.
+Local registration and sign-in work without SMTP. Production startup requires SMTP settings. See [Email setup](docs/EMAIL_SETUP.md) for welcome messages and password reset.
+
+### Checking image uploads
+
+Run `node scripts/check-uploads.js` for the local database check. Run `node scripts/check-uploads.js --cloud` to use the configured Cloudinary account. Both checks use a temporary MongoDB database and generated images. The live check uses provider resources, retrieves each image with and without an explicit WebP preference, and removes the test assets. It sends no email and does not use student accounts.

@@ -24,6 +24,8 @@ export const User = model(
   new Schema(
     {
       name: String,
+      photo: String,
+      wishlist: [{ type: Schema.Types.ObjectId, ref: "Item" }],
       email: { type: String, unique: true },
       password: { type: String, select: false },
       sessionVersion: { type: Number, default: 0 },
@@ -115,3 +117,13 @@ export const Report = model(
     { timestamps: true },
   ),
 );
+
+const messageSchema = new Schema({
+  request: { type: Schema.Types.ObjectId, required: true },
+  sender: ref,
+  text: { type: String, required: true },
+  clientId: { type: String, required: true },
+}, { timestamps: true });
+messageSchema.index({ request: 1, sender: 1, clientId: 1 }, { unique: true });
+messageSchema.index({ request: 1, _id: -1 });
+export const Message = model("Message", messageSchema);

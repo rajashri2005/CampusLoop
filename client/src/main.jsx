@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   Leaf,
   Search,
+  SlidersHorizontal,
   Plus,
   ArrowUpRight,
   BookOpen,
@@ -13,7 +14,7 @@ import {
   Package,
   LayoutGrid,
   Repeat2,
-  Heart,
+  Heart, MessageCircle,
   LogOut,
   UserRound,
   Bell,
@@ -40,7 +41,27 @@ const engineeringDepartments = [
   "Robotics and Automation", "Textile Engineering", "Textile Technology",
   "Applied Sciences and Humanities", "First Year Engineering",
 ];
-const activityTabs = ["My listings", "Borrowing", "Lending", "Buying", "Selling", "Donations received", "Donations offered"];
+const activityTabs = ["My listings", "Wishlist", "Borrowing", "Lending", "Buying", "Selling", "Donations received", "Donations offered"];
+function localDateAfter(days) {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+}
+function requestGuidance(request) {
+  const owner = request.isOwner;
+  switch (request.status) {
+    case "pending":
+      return owner ? "Review this request and approve or decline it." : "Waiting for the owner to review your request.";
+    case "approved":
+      return owner ? "At pickup, enter the student’s code to confirm handover." : "Show your code to the owner when you meet.";
+    case "borrowed":
+      return owner ? "Waiting for the borrower to return the item." : "When you give the item back, request return confirmation.";
+    case "return-requested":
+      return owner ? "Confirm receipt once you have the item back." : "Waiting for the owner to confirm receipt.";
+    default:
+      return "";
+  }
+}
 function activityTab(r) {
   if (r.mode === "sell") return r.isOwner ? "Selling" : "Buying";
   if (r.mode === "donate") return r.isOwner ? "Donations offered" : "Donations received";
@@ -123,6 +144,7 @@ function App() {
     [page, setPage] = useState("Explore"),
     [lang, setLang] = useState(localStorage.getItem("campusloop-lang") || "en"),
     [items, setItems] = useState([]),
+    [wishlist, setWishlist] = useState([]),
     [mine, setMine] = useState([]),
     [requests, setRequests] = useState([]),
     [needs, setNeeds] = useState([]),
@@ -137,6 +159,8 @@ function App() {
     [department, setDepartment] = useState(""),
     [mode, setMode] = useState(""),
     [available, setAvailable] = useState(false),
+    [filtersOpen, setFiltersOpen] = useState(false),
+    [loaded, setLoaded] = useState(false),
     [modal, setModal] = useState(() =>
       /^#(?:register$|reset=)/.test(window.location.hash)
         ? { type: "auth" }
@@ -149,7 +173,7 @@ function App() {
   async function refresh() {
     const version = ++refreshVersion.current;
     try {
-      const [i, n, s, r, alerts, moderation, owned] = await Promise.all([
+      const [i, n, s, r, alerts, moderation, owned, savedItems] = await Promise.all([
         api("/items"),
         api("/needs"),
         api("/stats"),
@@ -157,10 +181,13 @@ function App() {
         user ? api("/notifications") : { notifications: [], unread: 0 },
         user?.role === "admin" ? api("/admin/reports") : [],
         user ? api("/items?mine=true") : [],
+        user ? api("/wishlist") : [],
       ]);
       if (version !== refreshVersion.current) return;
+      setLoaded(true);
       setItems(i);
       setMine(owned);
+      setWishlist(savedItems);
       setNeeds(n);
       setStats(s);
       setRequests(r);
@@ -187,6 +214,9 @@ function App() {
       refreshVersion.current++;
     };
   }, [user]);
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [page]);
   const latestRefresh = React.useRef(refresh);
   latestRefresh.current = refresh;
   useEffect(() => {
@@ -241,11 +271,11 @@ function App() {
     setMode("");
     setAvailable(false);
   }
-  async function action(fn, message = "Saved successfully") {
+  async function action(fn, message = "Saved successfully", nextModal) {
     setLoading(true);
     try {
-      await fn();
-      setModal(null);
+      const result = await fn();
+      setModal(nextModal ? nextModal(result) : null);
       setNotice(message);
       await refresh();
     } catch (e) {
@@ -254,6 +284,14 @@ function App() {
       setLoading(false);
     }
   }
+  const filterCount = [category, department, mode, available].filter(Boolean).length;
+  const offerItems = modal?.type === "offer" ? mine.filter(item => item.available && !modal.need.offers?.some(offer => (offer.item?._id || offer.item) === item._id)) : [];
+  const activityCounts = Object.fromEntries(activityTabs.map(name => [name, 0]));
+  activityCounts.Wishlist = wishlist.length;
+  const savedIds = new Set(wishlist.map(item => item._id));
+  const saved = savedIds.has(modal?.item?._id);
+  activityCounts["My listings"] = mine.length;
+  for (const request of requests) activityCounts[activityTab(request)]++;
   const personalRequests = requests.filter(r => activityTab(r) === tab);
   const filtered = items.filter(
     (i) =>
@@ -264,12 +302,12 @@ function App() {
       (!available || i.available) &&
       (i.title + " " + i.description)
         .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
+        .includes(query.trim().toLowerCase()),
+  ).sort((a, b) => Number(b.available) - Number(a.available));
   const overdue = requests.filter(
     (r) =>
       !r.isOwner &&
-      ["borrowed", "return-requested"].includes(r.status) &&
+      r.status === "borrowed" &&
       new Date(r.dueDate) < new Date(Date.now() + 2 * 86400000),
   );
   function loanAction(r, a, body = {}) {
@@ -297,7 +335,7 @@ function App() {
                 <span className={"market-thumb art-" + (categories.indexOf(item.category) % 6)}>
                   {item.image ? <img src={item.image} alt="" /> : <Icon size={25} strokeWidth={1.6} />}
                 </span>
-                <span><strong>{item.title}</strong><small>{item.category} · {item.condition}</small></span>
+                <span><strong>{savedIds.has(item._id) && <Heart size={14} fill="currentColor" aria-label="Saved"/>} {item.title}</strong><small>{item.category} · {item.condition}</small></span>
               </span>
               <span className="market-owner">{owned ? item.department : item.owner?.name}</span>
               <span className="market-terms">{listingLabel(item)}</span>
@@ -314,6 +352,9 @@ function App() {
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
+      <datalist id="department-options">
+        {engineeringDepartments.map(name => <option key={name} value={name} />)}
+      </datalist>
       <aside>
         <a
           className="logo"
@@ -329,7 +370,7 @@ function App() {
           CampusLoop<span className="dot">.</span>
         </a>
         <div className="workspace-label">THE CAMPUS COMMONS</div>
-        <nav>
+        <nav aria-label="Main navigation">
           {[
             ["Explore", LayoutGrid],
             ["My dashboard", Repeat2],
@@ -340,6 +381,7 @@ function App() {
           ].map(([p, Icon]) => (
             <button
               key={p}
+              data-page={p}
               className={page === p ? "nav active" : "nav"}
               aria-current={page === p ? "page" : undefined}
               onClick={() =>
@@ -351,7 +393,8 @@ function App() {
               }
             >
               <Icon size={19} />
-              {t(p)}
+              <span className="nav-label">{t(p)}</span>
+              <span className="compact-label">{p === "My dashboard" && lang === "en" ? "Dashboard" : t(p)}</span>
               {p === "Notifications" && unread > 0 && (
                 <span className="nav-count">{unread}</span>
               )}
@@ -363,21 +406,10 @@ function App() {
             </button>
           ))}
         </nav>
-        <div className="sidebar-note">
-          <span className="little-leaf">
-            <Leaf />
-          </span>
-          <strong>
-            A little sharing.
-            <br />A bigger difference.
-          </strong>
-          <p>Give useful things another chapter on campus.</p>
-          <span>SDG 12 · Responsible consumption</span>
-        </div>
-        <div className="sidebar-user">
+        <div className={"sidebar-user" + (user ? " signed-in" : "")}>
           {user ? (
             <>
-              <span className="avatar">{user.name[0]}</span>
+              <Avatar person={user}/>
               <div>
                 <strong>{user.name}</strong>
                 <small>
@@ -391,7 +423,7 @@ function App() {
                   action(async () => {
                     await api("/auth/logout", { method: "POST" });
                     refreshVersion.current++;
-                    setMine([]); setNotifications([]); setReports([]); setUnread(0); setTab("My listings");
+                    setWishlist([]); setMine([]); setNotifications([]); setReports([]); setUnread(0); setTab("My listings");
                     setUser(null);
                     setRequests([]);
                     setPage("Explore");
@@ -447,12 +479,10 @@ function App() {
           </div>
         </header>
         <main id="main-content" tabIndex={-1}>
-          {user && (
+          {user && !live && (
             <div className="live-status" role="status">
               <span className={live ? "live-dot connected" : "live-dot"} />
-              {live
-                ? "Live updates connected"
-                : "Reconnecting live updates · checking every minute"}
+              Reconnecting. Updates will refresh every minute.
             </div>
           )}
           {syncError && (
@@ -503,6 +533,7 @@ function App() {
                         });
                         setPage(n.page);
                         const related = requests.find(r => n.key?.startsWith(r._id + ":"));
+                        if (related && n.key.includes(":chat:")) setModal({ type: "chat", request: related });
                         setTab(related ? activityTab(related) : "My listings");
                         await refresh();
                       } catch (e) {
@@ -548,17 +579,17 @@ function App() {
                   <p>
                     Books, tools and little things that make college easier.
                     <br />
-                    Borrow from your community. Pass something good on.
+                    Borrow, buy or donate supplies on campus.
                   </p>
                   <div className="hero-actions">
                     <a className="cream" href="#catalog">
-                      Find something to borrow <Search size={18} />
+                      Browse items <Search size={18} />
                     </a>
                     <button
                       className="hero-share"
                       onClick={() => needAuth(() => setModal({ type: "item" }))}
                     >
-                      Share an item <ArrowUpRight size={18} />
+                      List an item <ArrowUpRight size={18} />
                     </button>
                   </div>
                   <div className="hero-foot">
@@ -592,7 +623,7 @@ function App() {
                   </div>
                 </div>
               </section>}
-              <section className="stats">
+              {user && <section className="stats" aria-label="Campus activity">
                 <div>
                   <span className="stat-icon">
                     <Package />
@@ -620,18 +651,16 @@ function App() {
                     <span>{t("Items donated")}</span>
                   </div>
                 </div>
-              </section>
+              </section>}
               <section className="catalog" id="catalog">
                 <div className="section-title">
-                  <div>
-                    
-                    <h2>Campus marketplace</h2>
-                  </div>
-                  <span className="muted small">
-                    {filtered.length} matching listings
+                  <h2>Campus marketplace</h2>
+                  <span className="muted small" role="status">
+                    {loaded && filtered.length + (filtered.length === 1 ? " listing" : " listings")}
                   </span>
                 </div>
-                <div className="filter-row">
+                <div className="catalog-tools">
+                <div className="search-line">
                   <label className="search">
                     <Search size={18} />
                     <input
@@ -641,6 +670,11 @@ function App() {
                       onChange={(e) => setQuery(e.target.value)}
                     />
                   </label>
+                  <button className="secondary filter-toggle" aria-expanded={filtersOpen} aria-controls="market-filters" onClick={() => setFiltersOpen(!filtersOpen)}>
+                    <SlidersHorizontal size={17} /> Filters{filterCount ? " (" + filterCount + ")" : ""}
+                  </button>
+                </div>
+                <div id="market-filters" className="filter-row" hidden={!filtersOpen}>
                   <select aria-label="Engineering category" value={category} onChange={e => setCategory(e.target.value)}>
                     <option value="">All categories</option><CategoryOptions />
                   </select>
@@ -673,11 +707,11 @@ function App() {
                     {t("Available only")}
                   </label>
                 </div>
-                {(query || category || department || mode || available) && (
+                </div>
+                {(query || filterCount > 0) && (
                   <div className="filter-summary">
                     <span>
-                      {filtered.length} matching{" "}
-                      {filtered.length === 1 ? "item" : "items"}
+                      {[query && "“" + query + "”", category, department, {sell: "For sale", lend: "Borrow", donate: "Donations"}[mode], available && "Available only"].filter(Boolean).join(" · ")}
                     </span>
                     <button className="text-button" onClick={clearFilters}>
                       Clear all filters <X size={14} />
@@ -685,10 +719,12 @@ function App() {
                   </div>
                 )}
                 {filtered.length > 0 && listingList(filtered)}
-                {!filtered.length && (
+                {!loaded && !syncError && <p role="status">Loading listings…</p>}
+                {loaded && !filtered.length && !syncError && (
                   <Empty
-                    title="No matching listings"
-                    text="Try different filters, or be the first to share an item."
+                    title={query || filterCount ? "No matching listings" : "No items from other students yet"}
+                    text="Try another search or ask other students for what you need."
+                    action={<button className="secondary" onClick={() => setPage("Need board")}>Open need board <ArrowRight size={16}/></button>}
                   />
                 )}
               </section>
@@ -699,7 +735,7 @@ function App() {
               <PageTitle
                 eyebrow="PRIVATE DASHBOARD"
                 title={user?.name?.split(" ")[0] + "’s dashboard"}
-                text="Your listings, requests and exchanges."
+                text="Choose an activity to see your listings or track requests."
               />
               {overdue.length > 0 && (
                 <div className="reminder">
@@ -717,6 +753,11 @@ function App() {
                   </div>
                 </div>
               )}
+              <label className="activity-picker">View activity
+                <select value={tab} onChange={e => setTab(e.target.value)}>
+                  {activityTabs.map(v => <option key={v} value={v}>{t(v)} ({activityCounts[v]})</option>)}
+                </select>
+              </label>
               <div className="activity-nav" aria-label="Personal activity">
                 {activityTabs.map((v) => (
                   <button
@@ -725,12 +766,14 @@ function App() {
                     aria-pressed={tab === v}
                     onClick={() => setTab(v)}
                   >
-                    {t(v)} <span>{v === "My listings" ? mine.length : requests.filter(r => activityTab(r) === v).length}</span>
+                    {t(v)} <span>{activityCounts[v]}</span>
                   </button>
                 ))}
               </div>
-              {tab === "My listings" ? (
-                mine.length ? listingList(mine, true) : <Empty title="You haven’t listed an item yet" text="Choose List an item to lend, sell or donate something." />
+              {tab === "Wishlist" ? (
+                wishlist.length ? listingList(wishlist) : <Empty title="Your wishlist is empty" text="Open a listing and choose Save to wishlist to find it here later." action={<button className="primary" onClick={() => setPage("Explore")}>Browse items</button>} />
+              ) : tab === "My listings" ? (
+                mine.length ? listingList(mine, true) : <Empty title="You haven’t listed an item yet" text="Find what you need or list something you own." action={<button className="secondary" onClick={() => setPage("Explore")}>Browse items <ArrowRight size={16}/></button>} />
               ) : (
                 <div className="request-list">
                   {personalRequests.map((r) => (
@@ -755,6 +798,7 @@ function App() {
                           {r.status.replaceAll("-", " ")}
                         </span>
                       </div>
+                      {requestGuidance(r) && !r.pickupCode && <p className="next-step">{requestGuidance(r)}</p>}
                       {r.message && <p className="message">“{r.message}”</p>}
                       {r.pickupCode && (
                         <p className="code">
@@ -766,6 +810,9 @@ function App() {
                         </p>
                       )}
                       <div className="actions">
+                        <button className="secondary" onClick={() => setModal({ type: "chat", request: r })}>
+                          <MessageCircle size={16}/> Chat
+                        </button>
                         {r.isOwner && r.status === "pending" && (
                           <>
                             <button
@@ -800,7 +847,7 @@ function App() {
                             className="primary"
                             onClick={() => loanAction(r, "return")}
                           >
-                            I've returned this item
+                            Request return confirmation
                           </button>
                         )}
                         {r.isOwner && r.status === "return-requested" && (
@@ -838,7 +885,7 @@ function App() {
             <>
               <PageTitle
                 eyebrow="ASK YOUR COMMUNITY"
-                title="Small asks. Helpful people."
+                title="Need board"
                 text="Can't find what you need? Someone on campus might have it."
                 action={
                   <button
@@ -938,7 +985,7 @@ function App() {
               <PageTitle
                 eyebrow="YOUR CAMPUS IDENTITY"
                 title="Your profile"
-                text="Help other students get to know you."
+                text="Manage your photo and student details."
               />
               <div className="panel narrow">
                 <p className="muted">
@@ -953,10 +1000,6 @@ function App() {
                     )
                   }
                 />
-                <p className="small muted">
-                  College-domain restriction can be enabled by your
-                  administrator. Email ownership verification is not included.
-                </p>
               </div>
             </>
           )}
@@ -1039,8 +1082,10 @@ function App() {
       )}
       {modal && (
         <Modal
+          key={modal.type}
           title={
             {
+              chat: "Private chat",
               auth: "Welcome to the loop",
               item: modal.item ? "Edit your item" : "Share something useful",
               detail: modal.item?.title,
@@ -1059,6 +1104,7 @@ function App() {
             }
           }}
         >
+          {modal.type === "chat" && user && <Conversation user={user} request={requests.find(r => r._id === modal.request._id) || modal.request} />}
           {modal.type === "auth" && (
             <AuthForm
               loading={loading}
@@ -1101,7 +1147,15 @@ function App() {
                       method: modal.item ? "PATCH" : "POST",
                       body,
                     }),
-                  "Your item is ready for its next chapter",
+                  modal.need ? "Item listed. Confirm your offer below." : modal.item ? "Listing updated" : "Item listed. Manage it in My listings.",
+                  modal.need ? (item) => {
+                    setMine(previous => [item, ...previous.filter(i => i._id !== item._id)]);
+                    return { type: "offer", need: modal.need, selected: item._id };
+                  } : () => {
+                    setTab("My listings");
+                    setPage("My dashboard");
+                    return null;
+                  },
                 )
               }
             />
@@ -1127,7 +1181,7 @@ function App() {
               </div>
               <p className="prewrap">{modal.item.description}</p>
               <p className="muted">
-                Shared by {modal.item.owner?.name} · {modal.item.department}
+                <Avatar person={modal.item.owner}/> Shared by {modal.item.owner?.name} · {modal.item.department}
               </p>
               <div className="actions">
                 {modal.item.owner?._id === user?._id ? (
@@ -1147,6 +1201,15 @@ function App() {
                   </>
                 ) : (
                   <>
+                    <button
+                      className="secondary" disabled={loading} aria-pressed={saved}
+                      onClick={() => user ? action(
+                        () => api("/wishlist/" + modal.item._id, { method: saved ? "DELETE" : "POST" }),
+                        saved ? "Removed from wishlist" : "Saved in My dashboard → Wishlist"
+                      ) : needAuth(() => setModal(modal))}>
+                      <Heart size={16} fill={saved ? "currentColor" : "none"}/>
+                      {saved ? "Remove from wishlist" : "Save to wishlist"}
+                    </button>
                     <button
                       disabled={!modal.item.available}
                       className="primary"
@@ -1195,7 +1258,12 @@ function App() {
                           : {}),
                       },
                     }),
-                  "Request sent to the owner",
+                  "Request sent. You can track it here.",
+                  () => {
+                    setTab(activityTab({ mode: modal.item.mode, isOwner: false }));
+                    setPage("My dashboard");
+                    return null;
+                  },
                 );
               }}
             >
@@ -1204,17 +1272,13 @@ function App() {
                 {modal.item.owner?.name}.
               </p>
               {modal.item.mode === "lend" && (
-                <Field label="Return date">
+                <Field label="Return date (by 6 PM)">
                   <input
                     required
                     name="dueDate"
                     type="date"
-                    min={new Date(Date.now() + 86400000)
-                      .toISOString()
-                      .slice(0, 10)}
-                    max={new Date(Date.now() + 89 * 86400000)
-                      .toISOString()
-                      .slice(0, 10)}
+                    min={localDateAfter(1)}
+                    max={localDateAfter(89)}
                   />
                 </Field>
               )}
@@ -1304,24 +1368,25 @@ function App() {
               <p>
                 Offer one of your available listings for “{modal.need.title}”.
               </p>
-              <Field label="Your available item">
-                <select name="itemId" required>
-                  <option value="">Choose an item</option>
-                  {mine
-                    .filter((i) => i.available)
-                    .map((i) => (
-                      <option value={i._id} key={i._id}>
-                        {i.title}
-                      </option>
-                    ))}
-                </select>
-              </Field>
-              {!mine.some((i) => i.available) && (
-                <p>List an available item first, then come back to offer it.</p>
+              {offerItems.length > 0 ? (
+                <>
+                  <Field label="Your available item">
+                    <select key={modal.selected || "choose"} name="itemId" required defaultValue={modal.selected || ""}>
+                      <option value="" disabled>Choose an item</option>
+                      {offerItems.map(item => (
+                        <option value={item._id} key={item._id}>{item.title} · {listingLabel(item)}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Submit loading={loading}>Send offer</Submit>
+                </>
+              ) : (
+                <p>You have no available listings left to offer for this need. Add your item and photo to continue.</p>
               )}
-              <Submit loading={loading || !mine.some((i) => i.available)}>
-                Send offer
-              </Submit>
+              <button type="button" disabled={loading} className={offerItems.length ? "secondary" : "primary"}
+                onClick={() => setModal({ type: "item", need: modal.need })}>
+                <Plus size={16} /> List a new item
+              </button>
             </form>
           )}
           {modal.type === "report" && (
@@ -1385,12 +1450,13 @@ function PageTitle({ eyebrow, title, text, action }) {
     </div>
   );
 }
-function Empty({ title, text }) {
+function Empty({ title, text, action }) {
   return (
     <div className="empty">
       <Leaf size={32} />
       <h3>{title}</h3>
       <p>{text}</p>
+      {action}
     </div>
   );
 }
@@ -1412,12 +1478,14 @@ function Submit({ loading, children }) {
 }
 function Modal({ title, children, close }) {
   const ref = React.useRef();
+  const closeRef = React.useRef(close);
+  closeRef.current = close;
   useEffect(() => {
     const before = document.activeElement;
     const el = ref.current;
     el?.focus();
     const key = (e) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape") closeRef.current();
       if (e.key === "Tab") {
         const f = el.querySelectorAll(
           'button:not(:disabled),input,select,textarea,[tabindex="0"]',
@@ -1484,6 +1552,7 @@ function ProfileFields({ user = {} }) {
         <Field label="Department">
           <input
             name="department"
+            list="department-options"
             required
             maxLength={80}
             defaultValue={user.department || "Information Technology"}
@@ -1500,22 +1569,51 @@ function ProfileFields({ user = {} }) {
     </>
   );
 }
+function Avatar({ person }) {
+  return person?.photo ? <img className="avatar student-photo" src={person.photo} alt=""/> :
+    <span className="avatar">{person?.name?.[0]}</span>;
+}
+
 function ProfileForm({ user, save, loading }) {
+  const [photo, setPhoto] = useState();
+  const [error, setError] = useState("");
+  const [reading, setReading] = useState(false);
+  function choosePhoto(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    if (file.size > 2 * 1024 * 1024 || !["image/jpeg","image/png","image/webp"].includes(file.type))
+      return setError("Choose a JPEG, PNG or WebP up to 2 MB.");
+    setError("");
+    setReading(true);
+    const reader = new FileReader();
+    reader.onload = () => setPhoto(reader.result);
+    reader.onerror = () => setError("Could not read this image.");
+    reader.onloadend = () => setReading(false);
+    reader.readAsDataURL(file);
+  }
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        save(Object.fromEntries(new FormData(e.currentTarget)));
-      }}
-    >
-      <p>
-        <strong>{user.email}</strong>
-      </p>
-      <p className="small muted">
-        To reset your password, sign out and choose Forgot password.
-      </p>
+    <form onSubmit={e => {
+      e.preventDefault();
+      if (!reading) save({ ...Object.fromEntries(new FormData(e.currentTarget)), photo });
+    }}>
+      <div className="portrait">
+        <Avatar person={{ ...user, photo: photo ?? user.photo }}/>
+        <div className="photo-settings">
+          <strong>Profile photo</strong>
+          <small className="muted">JPG, PNG or WebP · Up to 2 MB</small>
+          <div className="photo-actions">
+            <label className="secondary">
+              {(photo ?? user.photo) ? "Change photo" : "Upload photo"}
+              <input type="file" disabled={reading || loading} accept="image/png,image/jpeg,image/webp" onChange={choosePhoto}/>
+            </label>
+            {(photo ?? user.photo) && <button type="button" className="secondary" disabled={reading || loading} onClick={() => {setPhoto(""); setError("");}}>Remove photo</button>}
+          </div>
+        </div>
+      </div>
+      {error && <p role="alert">{error}</p>}
       <ProfileFields user={user} />
-      <Submit loading={loading}>Save changes</Submit>
+      <Submit loading={loading || reading}>Save changes</Submit>
     </form>
   );
 }
@@ -1727,6 +1825,7 @@ function ItemForm({ initial, department, submit, loading }) {
         <Field label="Department">
           <input
             name="department"
+            list="department-options"
             required
             maxLength={80}
             defaultValue={initial?.department || department}
@@ -1786,3 +1885,76 @@ function ItemForm({ initial, department, submit, loading }) {
   );
 }
 createRoot(document.getElementById("root")).render(<App />);
+
+function Conversation({ request, user }) {
+  const [rows, setRows] = useState([]);
+  const [more, setMore] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [pages, setPages] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState("");
+  const [sendError, setSendError] = useState("");
+  const attempt = React.useRef(null);
+  const log = React.useRef(null);
+  const path = "/requests/" + request._id + "/messages";
+  const partner = request.isOwner ? request.borrower : request.owner;
+  const writable = ["pending", "approved", "borrowed", "return-requested"].includes(request.status);
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      let result = await api(path);
+      let entries = result.messages;
+      for (let i = 1; !cancelled && result.more && i < pages; i++) {
+        result = await api(path + "?before=" + entries[0]._id);
+        entries = [...result.messages, ...entries];
+      }
+      if (cancelled) return;
+      setError("");
+      setMore(result.more);
+      setRows(entries);
+    }
+    load().catch(e => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; };
+  }, [request, pages, retry]);
+  React.useLayoutEffect(() => {
+    const box = log.current;
+    box.scrollTop = box.scrollHeight;
+  }, [rows.at(-1)?._id]);
+  async function send(e) {
+    e.preventDefault();
+    if (sending || !draft.trim()) return;
+    setSending(true);
+    setSendError("");
+    try {
+      if (attempt.current?.text !== draft.trim())
+        attempt.current = { text: draft.trim(), clientId: crypto.randomUUID() };
+      await api(path, { method: "POST", body: attempt.current });
+      attempt.current = null;
+      setDraft("");
+      setRetry(v => v + 1);
+    } catch (e) {
+      setSendError(e.message);
+    } finally {
+      setSending(false);
+    }
+  }
+  return <>
+    <h3>{partner.name} · {request.title}</h3>
+    <p className="small muted">Agree on a public meeting spot. Only share your pickup code in person.</p>
+    {error && <p role="alert">{error} <button className="secondary" onClick={() => setRetry(v => v + 1)}>Retry</button></p>}
+    {more && <button className="secondary" onClick={() => setPages(v => v + 1)}>Show earlier messages</button>}
+    <div className="conversation" role="log" ref={log} aria-label="Messages" tabIndex={0}>
+      {request.message && <p className="small muted">Original request · {request.message}</p>}
+      {rows.map(m => <div key={m._id} className={m.sender === user._id ? "bubble outgoing" : "bubble"}>
+        <small>{m.sender === user._id ? "You" : partner.name} · {new Date(m.createdAt).toLocaleString("en-IN", {day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})}</small>
+        {m.text}
+      </div>)}
+    </div>
+    {writable ? <form className="composer" onSubmit={send}>
+      <input aria-label="Message" placeholder="Write a message…" value={draft} maxLength={1000} readOnly={sending} onChange={e => setDraft(e.target.value)}/>
+      <button className="primary" disabled={sending || !draft.trim()}>{sending ? "Sending…" : "Send"}</button>
+    </form> : <p>This exchange has ended. Chat is read-only.</p>}
+    {sendError && <p role="alert">{sendError}</p>}
+  </>;
+}
