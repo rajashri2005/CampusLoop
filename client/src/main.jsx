@@ -124,7 +124,11 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json", ...options.headers },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
-  const data = await response.json();
+  if (response.status === 429)
+    throw new Error("Too many requests. Please wait a few minutes and try again.");
+  const data = await response.json().catch(() => {
+    throw new Error("CampusLoop is temporarily unavailable. Please try again shortly.");
+  });
   if (!response.ok) throw new Error(data.error || "Request failed");
   return data;
 }
@@ -149,6 +153,9 @@ function App() {
     [requests, setRequests] = useState([]),
     [needs, setNeeds] = useState([]),
     [reports, setReports] = useState([]),
+    [overview, setOverview] = useState(null),
+    [historyView, setHistoryView] = useState(false),
+    [reportSearch, setReportSearch] = useState(""),
     [notifications, setNotifications] = useState([]),
     [unread, setUnread] = useState(0),
     [live, setLive] = useState(false),
@@ -179,7 +186,8 @@ function App() {
         api("/stats"),
         user ? api("/requests") : [],
         user ? api("/notifications") : { notifications: [], unread: 0 },
-        user?.role === "admin" ? api("/admin/reports") : [],
+        user?.role === "admin" && page === "Admin"
+          ? Promise.all([api("/admin/reports"), api("/admin/summary")]) : [[], null],
         user ? api("/items?mine=true") : [],
         user ? api("/wishlist") : [],
       ]);
@@ -193,7 +201,8 @@ function App() {
       setRequests(r);
       setNotifications(alerts.notifications);
       setUnread(alerts.unread);
-      setReports(moderation);
+      setReports(moderation[0]);
+      setOverview(moderation[1]);
       setSyncError("");
     } catch (e) {
       if (version === refreshVersion.current)
@@ -213,7 +222,7 @@ function App() {
     return () => {
       refreshVersion.current++;
     };
-  }, [user]);
+  }, [user, page === "Admin"]);
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [page]);
@@ -286,6 +295,10 @@ function App() {
   }
   const filterCount = [category, department, mode, available].filter(Boolean).length;
   const offerItems = modal?.type === "offer" ? mine.filter(item => item.available && !modal.need.offers?.some(offer => (offer.item?._id || offer.item) === item._id)) : [];
+  const visibleReports = reports.filter(r =>
+    (r.status !== "open") === historyView &&
+    [r.item?.title, r.reporter?.name, r.reason].join(" ").toLowerCase().includes(reportSearch.trim().toLowerCase())
+  );
   const activityCounts = Object.fromEntries(activityTabs.map(name => [name, 0]));
   activityCounts.Wishlist = wishlist.length;
   const savedIds = new Set(wishlist.map(item => item._id));
@@ -423,7 +436,7 @@ function App() {
                   action(async () => {
                     await api("/auth/logout", { method: "POST" });
                     refreshVersion.current++;
-                    setWishlist([]); setMine([]); setNotifications([]); setReports([]); setUnread(0); setTab("My listings");
+                    setWishlist([]); setMine([]); setNotifications([]); setReports([]); setOverview(null); setHistoryView(false); setReportSearch(""); setUnread(0); setTab("My listings");
                     setUser(null);
                     setRequests([]);
                     setPage("Explore");
@@ -1005,59 +1018,35 @@ function App() {
           )}
           {page === "Admin" && user?.role === "admin" && (
             <>
-              <PageTitle
-                eyebrow="KEEP THE COMMONS KIND"
-                title="Moderation"
-                text="Review reports and remove inappropriate listings."
-              />
-              {reports.map((r) => (
-                <article className="panel request" key={r._id}>
+              <PageTitle eyebrow="ADMINISTRATION" title="Listing reports"
+                text="Check the listing and the student's concern before making a decision." />
+              {!overview ? <p role="status">{syncError || "Loading reports…"}</p> : <>
+                <section className="stats" aria-label="Campus overview">
+                  {[[overview.open, "Open reports"], [overview.listings, "Published listings"], [overview.students, "Students"]].map(([value, label]) =>
+                    <div key={label}><div><strong>{value}</strong><span>{label}</span></div></div>)}
+                </section>
+                <div className="review-tools">
+                  {[false,true].map(v => <button key={String(v)} aria-pressed={historyView === v}
+                    className={historyView === v ? "primary" : "secondary"}
+                    onClick={() => setHistoryView(v)}>{v ? "History" : "Open reports"}</button>)}
+                  <input type="search" aria-label="Search reports" placeholder="Search by listing, reporter or reason"
+                    value={reportSearch} onChange={e => setReportSearch(e.target.value)}/>
+                </div>
+                {visibleReports.map(r => <article className="panel request review-card" key={r._id}>
                   <span className="pill">{r.status}</span>
-                  <h3>{r.item?.title || "Removed listing"}</h3>
-                  <p>{r.reason}</p>
-                  <p className="muted">
-                    Reported by {r.reporter?.name} · {date(r.createdAt)}
-                  </p>
-                  {r.status === "open" && (
-                    <div className="actions">
-                      <button
-                        disabled={loading}
-                        className="danger"
-                        onClick={() =>
-                          action(() =>
-                            api("/admin/reports/" + r._id, {
-                              method: "PATCH",
-                              body: { action: "remove" },
-                            }),
-                          )
-                        }
-                      >
-                        Remove listing
-                      </button>
-                      <button
-                        disabled={loading}
-                        className="secondary"
-                        onClick={() =>
-                          action(() =>
-                            api("/admin/reports/" + r._id, {
-                              method: "PATCH",
-                              body: { action: "dismiss" },
-                            }),
-                          )
-                        }
-                      >
-                        Dismiss report
-                      </button>
-                    </div>
-                  )}
-                </article>
-              ))}
-              {!reports.length && (
-                <Empty
-                  title="All quiet here"
-                  text="Reported listings will appear here for review."
-                />
-              )}
+                  <h3>{r.item?.title || "Unavailable listing"}</h3>
+                  <p className="prewrap">{r.reason}</p>
+                  <p className="muted">Reported by {r.reporter?.name || "Former student"} · {date(r.createdAt)}</p>
+                  {historyView ? <>
+                    {r.reviewedAt && <p>Reviewed by {r.reviewedBy?.name || "Admin"} · {date(r.reviewedAt)}</p>}
+                    {r.reviewNote && <p className="prewrap">Internal note · {r.reviewNote}</p>}
+                  </> : <div className="actions">
+                    <button className="primary" onClick={() => setModal({type:"review", report:r})}>Review report</button>
+                  </div>}
+                </article>)}
+                {!visibleReports.length && <Empty title={reportSearch ? "No matching reports" : historyView ? "No decisions yet" : "No open reports"}
+                  text={reportSearch ? "Try another search." : "Reports will appear here as students use CampusLoop."}/>}
+              </>}
             </>
           )}
           <footer>
@@ -1093,6 +1082,7 @@ function App() {
               offer: "Offer a helping hand",
               request: "Request this item",
               handover: "Confirm pickup",
+              review: "Review report",
               report: "Report this listing",
               delete: "Remove your listing",
             }[modal.type]
@@ -1388,6 +1378,11 @@ function App() {
                 <Plus size={16} /> List a new item
               </button>
             </form>
+          )}
+          {modal.type === "review" && user?.role === "admin" && (
+            <ReviewForm report={modal.report} listing={items.find(i => i._id === modal.report.item?._id)}
+              loading={loading} submit={body => action(() => api("/admin/reports/" + modal.report._id,
+                {method: "PATCH", body}), "Decision recorded")}/>
           )}
           {modal.type === "report" && (
             <form
@@ -1957,4 +1952,32 @@ function Conversation({ request, user }) {
     </form> : <p>This exchange has ended. Chat is read-only.</p>}
     {sendError && <p role="alert">{sendError}</p>}
   </>;
+}
+
+function ReviewForm({ report, listing, loading, submit }) {
+  const [decision, setDecision] = useState("");
+  return <form className="review-card" onSubmit={e => {
+    e.preventDefault();
+    if (decision && !loading) submit({action: decision, note: e.currentTarget.elements.note.value});
+  }}>
+    <h3>{report.item?.title || "Unavailable listing"}</h3>
+    {listing ? <>
+      {listing.image && <img className="review-photo" src={listing.image} alt={listing.title}/>}
+      <p>{listing.owner?.name} · {listing.condition} · {listingLabel(listing)}</p>
+      <p className="prewrap">{listing.description}</p>
+    </> : <p>This listing is no longer public.</p>}
+    <p className="message prewrap">Reported concern · {report.reason}</p>
+    <label className="field"><span>Decision</span>
+      <select required value={decision} onChange={e => setDecision(e.target.value)}>
+        <option value="">Choose an action</option>
+        <option value="dismiss">Dismiss report</option>
+        <option value="remove">{listing ? "Remove listing" : "Close as removed"}</option>
+      </select>
+    </label>
+    <label className="field"><span>Internal note (optional)</span><textarea name="note" maxLength={400}/></label>
+    {decision === "remove" && <p role="alert">This hides the listing, closes related reports and rejects pending requests. Active loans can still be returned.</p>}
+    <button disabled={!decision || loading} className={decision === "remove" ? "danger full" : "primary full"}>
+      {loading ? "Saving…" : decision === "remove" ? "Confirm removal" : "Confirm decision"}
+    </button>
+  </form>;
 }

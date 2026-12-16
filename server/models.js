@@ -106,6 +106,9 @@ export const Report = model(
   new Schema(
     {
       reporter: ref,
+      reviewedBy: { type: Schema.Types.ObjectId, ref: "User" },
+      reviewedAt: Date,
+      reviewNote: String,
       item: { type: Schema.Types.ObjectId, ref: "Item" },
       reason: String,
       status: {

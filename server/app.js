@@ -55,12 +55,14 @@ export function createApp({
   rateLimits = true,
   sendMail = sendAccountMail,
   storage = null,
+  proxyHops = 0,
 } = {}) {
   if (!secret || secret.length < 32)
     throw new Error("JWT_SECRET must contain at least 32 characters");
   if (production && (secret.startsWith("replace-with-") || !origin.startsWith("https://") || new URL(origin).origin !== origin))
     throw new Error("Set a private JWT_SECRET and a valid HTTPS CLIENT_ORIGIN for production");
   const app = express();
+  if (proxyHops === 1) app.set("trust proxy", 1);
   const allowedOrigins = new Set([origin]);
   const localOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
   if (!production && localOrigins.includes(origin)) {
@@ -243,7 +245,15 @@ export function createApp({
         "Password updated. Sign in with your new password. All previous sessions have ended.",
     });
   });
-  app.get("/api/health", (req, res) => res.json({ ok: true }));
+  app.get("/api/health", async (req, res) => {
+    try {
+      if (mongoose.connection.readyState !== 1) return res.status(503).json({ ok: false });
+      await mongoose.connection.db.command({ ping: 1 }, { timeoutMS: 3000 });
+      res.json({ ok: true });
+    } catch {
+      res.status(503).json({ ok: false });
+    }
+  });
   app.post("/api/auth/register", async (req, res) => {
     const p = profile
       .extend({
@@ -835,35 +845,64 @@ export function createApp({
       fail(409, "You already reported this listing");
     res.status(201).json(await Report.create({ ...p, reporter: req.user._id }));
   });
+  app.get("/api/admin/summary", auth, admin, async (req, res) => {
+    const [students, listings, open] = await Promise.all([
+      User.countDocuments({ role: "student" }),
+      Item.countDocuments({ removed: false }),
+      Report.countDocuments({ status: "open" }),
+    ]);
+    res.json({ students, listings, open });
+  });
   app.get("/api/admin/reports", auth, admin, async (req, res) =>
-    res.json(
-      await Report.find()
-        .populate("item", "title")
-        .populate("reporter", "name")
-        .sort({ createdAt: -1 }),
-    ),
+    res.json(await Report.find()
+      .populate("item", "title removed")
+      .populate("reporter reviewedBy", "name")
+      .sort({ createdAt: -1 })),
   );
   app.patch("/api/admin/reports/:id", auth, admin, async (req, res) => {
     validId(req.params.id);
-    const { action } = z
-      .object({ action: z.enum(["dismiss", "remove"]) })
-      .parse(req.body);
-    const report = await Report.findById(req.params.id);
-    if (!report) fail(404, "Report not found");
-    if (action === "remove")
-      await Item.updateOne(
-        { _id: report.item },
-        {
-          $set: {
-            removed: true,
-            available: false,
-            "loans.$[pending].status": "rejected",
-          },
-        },
-        { arrayFilters: [{ "pending.status": "pending" }] },
-      );
-    report.status = action === "remove" ? "removed" : "dismissed";
-    await report.save();
+    const { action, note } = z.object({
+      action: z.enum(["dismiss", "remove"]),
+      note: z.string().trim().max(400).optional(),
+    }).parse(req.body);
+    const decision = {
+      status: action === "remove" ? "removed" : "dismissed",
+      reviewedBy: req.user._id, reviewedAt: new Date(), reviewNote: note || "",
+    };
+    const report = await Report.findOneAndUpdate(
+      { _id: req.params.id, status: "open" }, { $set: decision }, { new: true },
+    );
+    if (!report) {
+      if (!await Report.exists({ _id: req.params.id })) fail(404, "Report not found");
+      fail(409, "This report was already reviewed. Refresh the queue.");
+    }
+    if (action === "remove") {
+      let removed;
+      try {
+        removed = await Item.findOneAndUpdate(
+          { _id: report.item, removed: false },
+          { $set: { removed: true, available: false, "loans.$[pending].status": "rejected" } },
+          { arrayFilters: [{ "pending.status": "pending" }] },
+        ).select("owner title loans.borrower loans.status");
+      } catch (error) {
+        await Report.updateOne({ _id: report._id }, {
+          $set: { status: "open" }, $unset: { reviewedBy: 1, reviewedAt: 1, reviewNote: 1 },
+        });
+        throw error;
+      }
+      const related = await Report.find({ item: report.item, status: "open" });
+      await Report.updateMany({ item: report.item, status: "open" }, { $set: decision });
+      if (removed) {
+        await notify(removed.owner, report.id + ":removed", "Listing removed",
+          removed.title + " was removed after review. Existing loans can still be returned.");
+        for (const loan of removed.loans.filter(l => l.status === "pending"))
+          await notify(loan.borrower, loan.id + ":withdrawn", "Request closed", removed.title + " is no longer listed.");
+      }
+      for (const relatedReport of related)
+        await notify(relatedReport.reporter, relatedReport.id + ":review", "Report reviewed", "The reported listing is no longer visible.", "My dashboard");
+    }
+    await notify(report.reporter, report.id + ":review", "Report reviewed",
+      action === "remove" ? "The reported listing is no longer visible." : "The review is complete. No action was taken on your report.", "My dashboard");
     res.json({ ok: true });
   });
   app.use("/api", (req, res) =>

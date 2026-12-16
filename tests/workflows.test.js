@@ -593,3 +593,35 @@ test("production rejects unsafe setup, missing origins and excessive recovery re
   assert.equal((await User.findOne({ email }).select("+resetHash")).resetHash, undefined);
   await request(site).get("/api/me").expect("Cache-Control", "no-store");
 });
+
+test("admin review is private, records one decision and closes related reports", async () => {
+  await request(app).get("/api/health").expect(200, { ok: true });
+  await request(app).get("/api/admin/summary").expect(401);
+  await other.get("/api/admin/summary").expect(403);
+  const submit = student => student.post("/api/reports").send({ item: item._id, reason: "Wrong listing" }).expect(201);
+  const first = (await submit(other)).body;
+  await submit(borrower);
+  const path = "/api/admin/reports/" + first._id;
+  const decision = { action: "remove", note: "Private review note" };
+  await other.patch(path).send(decision).expect(403);
+  await admin.get("/api/admin/summary").expect(200, { students: 3, open: 2, listings: 1 });
+  await admin.patch(path).send(decision).expect(200);
+  await admin.patch(path).send({ action: "dismiss" }).expect(409);
+  await admin.get("/api/admin/summary").expect(200, { students: 3, open: 0, listings: 0 });
+  const history = (await admin.get("/api/admin/reports")).body;
+  assert.equal(history.length, 2);
+  assert(history.every(r => r.reviewedBy.name === "admin" && r.status === "removed" && r.reviewNote === decision.note && r.reviewedAt));
+  for (const student of [owner, borrower, other]) {
+    const alerts = await student.get("/api/notifications");
+    assert(!alerts.text.includes(decision.note));
+    assert(alerts.body.notifications.length > 0);
+  }
+});
+
+test("two simultaneous dismissals record one review and preserve the listing", async () => {
+  const report = await other.post("/api/reports").send({item: item._id, reason: "Check condition"}).expect(201);
+  const path = "/api/admin/reports/" + report.body._id;
+  const responses = await Promise.all([1,2].map(() => admin.patch(path).send({action:"dismiss"})));
+  assert.deepEqual(responses.map(r=>r.status).sort(), [200,409]);
+  assert.equal((await request(app).get("/api/items")).body.length, 1);
+});

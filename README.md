@@ -165,3 +165,13 @@ Local registration and sign-in work without SMTP. Production startup requires SM
 ### Checking image uploads
 
 Run `node scripts/check-uploads.js` for the local database check. Run `node scripts/check-uploads.js --cloud` to use the configured Cloudinary account. Both checks use a temporary MongoDB database and generated images. The live check uses provider resources, retrieves each image with and without an explicit WebP preference, and removes the test assets. It sends no email and does not use student accounts.
+
+## Administration and release checks
+
+The Admin page shows counts of students, published listings and open reports. Review the listing before choosing a decision. Internal notes and reviewer names are restricted to admins. Removing a listing closes related reports and pending requests. Active returns remain available. History shows the latest listing title, not a frozen copy of the listing.
+
+The Render blueprint uses one web service for the UI and API. The service takes its origin from RENDER_EXTERNAL_URL unless CLIENT_ORIGIN is set. Use a dedicated production MongoDB database and restrict access to the service network. Supply MONGODB_URI, MAIL_FROM, BREVO_API_KEY and the three Cloudinary settings privately. Brevo HTTPS uses an API key separate from SMTP credentials. Never copy the demo database to production.
+
+Before assigning admin access, verify the intended owner controls the mailbox by completing password recovery on the production site. Registration alone does not prove ownership. Run the admin script only against the intended database. Confirm that a standard student cannot view the admin queue.
+
+Build and test before each manual release. The checks workflow includes a production startup check with an isolated database. After deployment verify /api/health, HTTPS cookies, sign-in, password recovery, photo upload, chat, report handling and a complete borrowing cycle with controlled accounts. Check rate limits from separate networks before student rollout. Enable TRUST_PROXY_HOPS=1 only after confirming a single trusted proxy. Keep automatic deployment off until checks pass.

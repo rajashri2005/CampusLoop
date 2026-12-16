@@ -64,3 +64,7 @@ All auth endpoints share an IP rate limit. Recovery tokens are random, stored on
 - GET /api/wishlist returns the signed-in student's saved listings, newest first. POST and DELETE /api/wishlist/:id save and unsave a listing. Saving does not reserve an item.
 - GET /api/requests/:id/messages returns the latest 50 messages in chronological order. Use ?before=<oldest message ID> for earlier messages. Only the owner and the requester can access this thread.
 - POST /api/requests/:id/messages takes text (1–1000 characters) and clientId (a UUID reused on retry). The recipient gets a notification without message contents. Closed exchanges are read-only.
+
+## Moderation
+
+GET /api/admin/summary returns student, published listing and open report counts. GET /api/admin/reports includes reviewer name, decision date and private note for reviewed reports. PATCH /api/admin/reports/:id accepts action (dismiss or remove) and an optional note up to 400 characters. Closed reports return 409 on another decision. All three endpoints require an admin session. GET /api/health returns 503 if MongoDB is unavailable.
