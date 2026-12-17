@@ -625,3 +625,9 @@ test("two simultaneous dismissals record one review and preserve the listing", a
   assert.deepEqual(responses.map(r=>r.status).sort(), [200,409]);
   assert.equal((await request(app).get("/api/items")).body.length, 1);
 });
+test("Marketplace statistics exclude withdrawn listings and handle an empty catalog", async () => {
+  const stats = async () => (await request(app).get("/api/stats").expect(200)).body;
+  assert.deepEqual(await stats(), { items: 1, available: 1, reuses: 0, donations: 0 });
+  await owner.delete("/api/items/" + item._id).expect(200);
+  assert.deepEqual(await stats(), { items: 0, available: 0, reuses: 0, donations: 0 });
+});

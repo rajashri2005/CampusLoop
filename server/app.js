@@ -460,19 +460,31 @@ export function createApp({
     res.json(items.map(catalog));
   });
   app.get("/api/stats", async (req, res) => {
-    const items = await Item.find({ removed: false });
-    res.json({
-      items: items.length,
-      available: items.filter((i) => i.available).length,
-      reuses: items.reduce(
-        (s, i) => s + i.loans.filter((l) => l.status === "returned").length,
-        0,
-      ),
-      donations: items.reduce(
-        (s, i) => s + i.loans.filter((l) => l.status === "donated").length,
-        0,
-      ),
+    const countLoans = (status) => ({
+      $sum: {
+        $size: {
+          $filter: {
+            input: { $ifNull: ["$loans", []] },
+            as: "loan",
+            cond: { $eq: ["$$loan.status", status] },
+          },
+        },
+      },
     });
+    const [stats] = await Item.aggregate([
+      { $match: { removed: false } },
+      {
+        $group: {
+          _id: null,
+          items: { $sum: 1 },
+          available: { $sum: { $cond: ["$available", 1, 0] } },
+          reuses: countLoans("returned"),
+          donations: countLoans("donated"),
+        },
+      },
+      { $project: { _id: 0 } },
+    ]);
+    res.json(stats ?? { items: 0, available: 0, reuses: 0, donations: 0 });
   });
   async function saveImage(data, field, previous, save) {
     if (data[field] === undefined || data[field] === previous) return save();
@@ -909,6 +921,8 @@ export function createApp({
     res.status(404).json({ error: "API route not found" }),
   );
   const dist = fileURLToPath(new URL("../dist", import.meta.url));
+  // Vite emits content-hashed files here. Keep HTML revalidatable.
+  app.use("/assets", express.static(path.join(dist, "assets"), { immutable: true, maxAge: "1y" }));
   app.use(express.static(dist));
   app.get("/{*path}", (req, res) =>
     res.sendFile(path.join(dist, "index.html")),
