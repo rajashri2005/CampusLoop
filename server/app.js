@@ -11,7 +11,7 @@ import { randomInt, randomBytes, createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { User, Item, Need, Report, Notification, Message } from "./models.js";
-import { notify, dueReminders } from "./notifications.js";
+import { notify as persistNotification, dueReminders } from "./notifications.js";
 import { sendAccountMail } from "./mail.js";
 import { categories } from "../client/src/categories.js";
 export { categories };
@@ -72,17 +72,37 @@ export function createApp({
   app.locals.closeStreams = () => {
     for (const stream of streams) stream.end();
   };
-  // Broadcast invalidation only: private records are always re-fetched through auth.
-  app.use("/api", (req, res, next) => {
-    res.on("finish", () => {
-      if (
-        ["POST", "PATCH", "DELETE"].includes(req.method) &&
-        res.statusCode < 400
-      )
-        for (const stream of streams) {
-          if (!stream.write("event: change\ndata: {}\n\n")) stream.end();
-        }
+  // Share only the three unfiltered public reads. Never cache account responses.
+  const reads = new Map();
+  function shared(key, load) {
+    const previous = reads.get(key);
+    if (previous && previous.until > Date.now()) return previous.promise;
+    const promise = Promise.resolve().then(load);
+    reads.set(key, { promise, until: Date.now() + 5000 });
+    promise.catch(() => {
+      if (reads.get(key)?.promise === promise) reads.delete(key);
     });
+    return promise;
+  }
+  const signal = (id) => {
+    for (const stream of streams) {
+      if (stream.locals.student === String(id) &&
+          !stream.write("event: change\ndata: {}\n\n")) stream.end();
+    }
+  };
+  async function notify(recipient, ...args) {
+    await persistNotification(recipient, ...args);
+    reads.clear();
+    signal(recipient);
+  }
+  app.use("/api", (req, res, next) => {
+    if (["POST", "PATCH", "DELETE"].includes(req.method)) {
+      res.on("finish", () => {
+        if (res.statusCode >= 400) return;
+        reads.clear();
+        if (req.user) signal(req.user._id);
+      });
+    }
     next();
   });
   app.use(
@@ -90,7 +110,7 @@ export function createApp({
       contentSecurityPolicy: { directives: { imgSrc: ["'self'", "data:", "https://res.cloudinary.com"] } },
     }),
   );
-  app.use(express.json({ limit: "4mb" }), cookieParser());
+  app.use(cookieParser());
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");
     if (production && !["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.get("origin"))
@@ -103,20 +123,29 @@ export function createApp({
       return res.status(403).json({ error: "Untrusted origin" });
     next();
   });
+  app.use("/api", (req, res, next) => {
+    try {
+      if (req.cookies.session)
+        req.identity = jwt.verify(req.cookies.session, secret, { algorithms: ["HS256"] });
+    } catch { /* Authenticated routes reject expired or invalid sessions. */ }
+    next();
+  });
   if (rateLimits)
     app.use(
       "/api",
       rateLimit({
         windowMs: 60000,
         limit: 180,
+        keyGenerator: req => req.identity ? "user:" + req.identity.id : req.ip,
         standardHeaders: "draft-7",
         legacyHeaders: false,
       }),
     );
   const auth = async (req, res, next) => {
     try {
-      const payload = jwt.verify(req.cookies.session || "", secret, { algorithms: ["HS256"] });
-      req.user = await User.findById(payload.id);
+      const payload = req.identity;
+      if (!payload) fail(401, "Please sign in");
+      req.user = await User.findById(payload.id).lean();
       if (!req.user || payload.version !== req.user.sessionVersion)
         fail(401, "Please sign in");
       next();
@@ -157,6 +186,7 @@ export function createApp({
       windowMs: 900000, limit: 5, standardHeaders: "draft-7", legacyHeaders: false,
       message: { error: "Too many reset requests. Try again in 15 minutes." },
     }));
+  app.use(express.json({ limit: "4mb" }));
   const strongPassword = z
     .string()
     .min(12)
@@ -300,7 +330,8 @@ export function createApp({
   });
   app.get("/api/me", auth, (req, res) => res.json(publicUser(req.user)));
   app.get("/api/events", auth, (req, res) => {
-    if (streams.size >= 500)
+    const student = String(req.user._id);
+    if (streams.size >= 1024 || [...streams].filter(s => s.locals.student === student).length >= 5)
       return res
         .status(503)
         .json({ error: "Live updates are busy. Retrying shortly." });
@@ -311,6 +342,7 @@ export function createApp({
     });
     res.flushHeaders();
     res.write("event: ready\ndata: {}\n\n");
+    res.locals.student = student;
     streams.add(res);
     const heartbeat = setInterval(() => res.write(": keepalive\n\n"), 25000);
     const renew = setTimeout(() => res.end(), 5 * 60000);
@@ -352,7 +384,7 @@ export function createApp({
     }).parse(req.body);
     const updated = await saveImage(changes, "photo", req.user.photo, async () => {
       const user = await User.findOneAndUpdate(
-        { _id: req.user._id, photo: req.user.photo ?? null }, changes, { new: true });
+        { _id: req.user._id, photo: req.user.photo ?? null }, changes, { returnDocument: "after" });
       if (!user) fail(409, "Profile changed. Refresh and try again.");
       return user;
     });
@@ -369,6 +401,7 @@ export function createApp({
     return o;
   };
   app.get("/api/wishlist", auth, async (req, res) => {
+    if (!req.user.wishlist?.length) return res.json([]);
     const items = await Item.find({ _id: { $in: req.user.wishlist }, removed: false })
       .populate("owner", "name department photo");
     const byId = new Map(items.map(item => [item.id, item]));
@@ -418,7 +451,7 @@ export function createApp({
     const message = await Message.findOneAndUpdate(
       { sender, request: loan._id, clientId },
       { $setOnInsert: { text } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     );
     const recipient = same(sender, item.owner) ? loan.borrower : item.owner;
     await notify(recipient, loan.id + ":chat:" + message.id,
@@ -447,17 +480,22 @@ export function createApp({
         }
       });
     }
-    let items = await Item.find(filter)
-      .populate("owner", "name department photo")
-      .sort({ createdAt: -1 })
-      .limit(300);
-    if (req.query.q) {
-      const q = String(req.query.q).slice(0, 100).toLowerCase();
-      items = items.filter((i) =>
-        (i.title + " " + i.description).toLowerCase().includes(q),
-      );
-    }
-    res.json(items.map(catalog));
+    const browse = async () => {
+      let items = await Item.find(filter)
+        .populate("owner", "name department photo")
+        .sort({ createdAt: -1 })
+        .limit(300);
+      if (req.query.q) {
+        const q = String(req.query.q).slice(0, 100).toLowerCase();
+        items = items.filter((i) =>
+          (i.title + " " + i.description).toLowerCase().includes(q),
+        );
+      }
+      return items.map(catalog);
+    };
+    if (Object.keys(req.query).length) return res.json(await browse());
+    const body = await shared("items", async () => JSON.stringify(await browse()));
+    res.type("json").send(body);
   });
   app.get("/api/stats", async (req, res) => {
     const countLoans = (status) => ({
@@ -471,7 +509,7 @@ export function createApp({
         },
       },
     });
-    const [stats] = await Item.aggregate([
+    const [stats] = await shared("stats", () => Item.aggregate([
       { $match: { removed: false } },
       {
         $group: {
@@ -483,7 +521,7 @@ export function createApp({
         },
       },
       { $project: { _id: 0 } },
-    ]);
+    ]));
     res.json(stats ?? { items: 0, available: 0, reuses: 0, donations: 0 });
   });
   async function saveImage(data, field, previous, save) {
@@ -551,7 +589,7 @@ export function createApp({
     if (!current) fail(409, "Only your own items without open requests can be edited");
     if (!Object.hasOwn(req.body, "image")) delete p.image;
     const item = await saveImage(p, "image", current.image, async () => {
-      const updated = await Item.findOneAndUpdate({ ...filter, image: current.image ?? null }, p, { new: true });
+      const updated = await Item.findOneAndUpdate({ ...filter, image: current.image ?? null }, p, { returnDocument: "after" });
       if (!updated) fail(409, "Listing changed. Refresh and try again.");
       return updated;
     });
@@ -572,7 +610,7 @@ export function createApp({
           "loans.$[pending].status": "rejected",
         },
       },
-      { arrayFilters: [{ "pending.status": "pending" }], new: true },
+      { arrayFilters: [{ "pending.status": "pending" }], returnDocument: "after" },
     );
     if (!item) fail(409, "An active loan must be completed before deletion");
     res.json({ ok: true });
@@ -624,7 +662,7 @@ export function createApp({
           },
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!result)
       fail(409, "Item unavailable or you already have an open request");
@@ -729,7 +767,7 @@ export function createApp({
       const updated = await Item.findOneAndUpdate(
         filter,
         { $set: { "loans.$.status": to, ...extra } },
-        { new: true },
+        { returnDocument: "after" },
       );
       if (!updated)
         fail(
@@ -778,12 +816,12 @@ export function createApp({
   );
   app.get("/api/needs", async (req, res) =>
     res.json(
-      await Need.find()
+      await shared("needs", () => Need.find()
         .populate("owner", "name department photo")
         .populate("offers.owner", "name")
         .populate("offers.item", "title available removed")
         .sort({ createdAt: -1 })
-        .limit(200),
+        .limit(200)),
     ),
   );
   app.post("/api/needs", auth, async (req, res) =>
@@ -819,7 +857,7 @@ export function createApp({
         "offers.item": { $ne: item._id },
       },
       { $push: { offers: { owner: req.user._id, item: item._id } } },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!n) fail(409, "Need closed, duplicate offer, or your own post");
     await notify(
@@ -837,7 +875,7 @@ export function createApp({
     const n = await Need.findOneAndUpdate(
       { _id: req.params.id, owner: req.user._id },
       { resolved },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!n) fail(403, "Only the author can update this need");
     res.json(n);
@@ -882,7 +920,7 @@ export function createApp({
       reviewedBy: req.user._id, reviewedAt: new Date(), reviewNote: note || "",
     };
     const report = await Report.findOneAndUpdate(
-      { _id: req.params.id, status: "open" }, { $set: decision }, { new: true },
+      { _id: req.params.id, status: "open" }, { $set: decision }, { returnDocument: "after" },
     );
     if (!report) {
       if (!await Report.exists({ _id: req.params.id })) fail(404, "Report not found");
@@ -942,7 +980,8 @@ export function createApp({
       return res
         .status(413)
         .json({ error: "Image is too large (maximum 2 MB)" });
-    if (!err.status) console.error(err);
+    if (!err.status) console.error("Request failed", err.name, err.code);
+    if (err.type === "entity.parse.failed") return res.status(400).json({ error: "Invalid JSON" });
     res.status(err.status || 500).json({
       error: err.status
         ? err.message

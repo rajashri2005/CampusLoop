@@ -1,3 +1,4 @@
+import { retryRead } from "./retry-read.js";
 import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -118,12 +119,13 @@ const mr = {
   "Post a need": "गरज पोस्ट करा",
 };
 async function api(path, options = {}) {
-  const response = await fetch("/api" + path, {
+  const send = () => fetch("/api" + path, {
     credentials: "same-origin",
     ...options,
     headers: { "Content-Type": "application/json", ...options.headers },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
+  const response = await ((options.method || "GET") === "GET" ? retryRead(send) : send());
   if (response.status === 429)
     throw new Error("Too many requests. Please wait a few minutes and try again.");
   const data = await response.json().catch(() => {
@@ -218,11 +220,11 @@ function App() {
       .finally(() => setReady(true));
   }, []);
   useEffect(() => {
-    refresh();
+    if (ready) refresh();
     return () => {
       refreshVersion.current++;
     };
-  }, [user, page === "Admin"]);
+  }, [ready, user, page === "Admin"]);
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [page]);
@@ -237,15 +239,17 @@ function App() {
     const onVisible = () => {
       if (!document.hidden) update();
     };
-    const interval = setInterval(onVisible, 60000);
+    const interval = setInterval(onVisible, 180000 + Math.random() * 60000);
     window.addEventListener("online", update);
     document.addEventListener("visibilitychange", onVisible);
     let events;
     if (user) {
+      let connected = false;
       events = new EventSource("/api/events");
       events.addEventListener("ready", () => {
         setLive(true);
-        update();
+        if (connected) update();
+        connected = true;
       });
       events.addEventListener("change", update);
       events.onerror = () => setLive(false);

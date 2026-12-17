@@ -631,3 +631,15 @@ test("Marketplace statistics exclude withdrawn listings and handle an empty cata
   await owner.delete("/api/items/" + item._id).expect(200);
   assert.deepEqual(await stats(), { items: 0, available: 0, reuses: 0, donations: 0 });
 });
+test("Public cache stays separate from owner data and updates after withdrawal", async () => {
+  const browse = () => request(app).get("/api/items").expect(200);
+  assert.equal((await browse()).body.length, 1);
+  assert.deepEqual((await other.get("/api/items?mine=true")).body, []);
+  assert.equal((await browse()).body.length, 1);
+  await owner.delete("/api/items/" + item._id).expect(200);
+  assert.deepEqual((await browse()).body, []);
+});
+test("Malformed payloads never echo raw account input", async () => {
+  const r = await request(app).post("/api/auth/login").type("json").send('{"password":"private"').expect(400);
+  assert.deepEqual(r.body, { error: "Invalid JSON" });
+});

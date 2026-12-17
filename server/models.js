@@ -69,7 +69,7 @@ export const Item = model(
   "Item",
   new Schema(
     {
-      owner: ref,
+      owner: { ...ref, index: true },
       title: String,
       description: String,
       category: String,
@@ -83,7 +83,7 @@ export const Item = model(
       loans: [loan],
     },
     { timestamps: true },
-  ),
+  ).index({ "loans.borrower": 1 }).index({ removed: 1, createdAt: -1 }),
 );
 export const Need = model(
   "Need",
