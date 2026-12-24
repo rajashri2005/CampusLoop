@@ -401,7 +401,7 @@ test("Immediate registration and password recovery support single-use tokens and
   const data = {
     name: "New student",
     email: "new@example.test",
-    password: "StrongPassword123!",
+    password: "Campus1!",
     department: "IT",
     year: 2,
   };
@@ -413,6 +413,7 @@ test("Immediate registration and password recovery support single-use tokens and
     ).status,
     400,
   );
+  await agent.post("/api/auth/register").send({ ...data, password: "Campu1!" }).expect(400);
   assert.equal((await agent.post("/api/auth/register").send(data)).status, 201);
   assert.match(
     mail.findLast((m) => m.to === data.email).subject,
@@ -447,11 +448,13 @@ test("Immediate registration and password recovery support single-use tokens and
   const fresh = mail
     .findLast((m) => m.to === data.email)
     .text.match(/#reset=([a-f0-9]+)/)[1];
+  await agent.post("/api/auth/reset-password")
+    .send({ token: fresh, password: "Reset2!" }).expect(400);
   assert.equal(
     (
       await request(app)
         .post("/api/auth/reset-password")
-        .send({ token: fresh, password: "ReplacementPass123!" })
+        .send({ token: fresh, password: "Reset22!" })
     ).status,
     200,
   );
@@ -469,7 +472,7 @@ test("Immediate registration and password recovery support single-use tokens and
     (
       await agent
         .post("/api/auth/login")
-        .send({ ...data, password: "ReplacementPass123!" })
+        .send({ ...data, password: "Reset22!" })
     ).status,
     200,
   );

@@ -189,7 +189,7 @@ export function createApp({
   app.use(express.json({ limit: "4mb" }));
   const strongPassword = z
     .string()
-    .min(12)
+    .min(8, "Use at least 8 characters")
     .max(72)
     .refine(
       (value) =>
@@ -198,7 +198,7 @@ export function createApp({
         /[A-Z]/.test(value) &&
         /[0-9]/.test(value) &&
         /[^a-zA-Z0-9]/.test(value),
-      "Use 12-72 bytes with uppercase, lowercase, a number and a symbol",
+      "Use uppercase, lowercase, a number and a symbol (maximum 72 bytes)",
     );
   const digest = (token) => createHash("sha256").update(token).digest("hex");
   app.post("/api/auth/forgot-password", async (req, res) => {

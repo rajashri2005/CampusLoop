@@ -1616,6 +1616,37 @@ function ProfileForm({ user, save, loading }) {
     </form>
   );
 }
+function PasswordField({ name, label, login = false }) {
+  const [visible, setVisible] = useState(false);
+  const id = React.useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <div className="password-entry">
+        <input
+          id={id}
+          name={name}
+          type={visible ? "text" : "password"}
+          autoComplete={login ? "current-password" : "new-password"}
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+          minLength={login ? 1 : 8}
+          maxLength={72}
+        />
+        <button
+          type="button"
+          aria-controls={id}
+          aria-label={`${visible ? "Hide" : "Show"} ${name === "confirmPassword" ? "password confirmation" : label.toLowerCase()}`}
+          onClick={() => setVisible((value) => !value)}
+        >
+          {visible ? "Hide" : "Show"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AuthForm({ submit, loading }) {
   const [link] = useState(
     () => new URLSearchParams(window.location.hash.slice(1)),
@@ -1709,36 +1740,20 @@ function AuthForm({ submit, loading }) {
             </Field>
           )}
           {["login", "register", "reset-password"].includes(mode) && (
-            <Field
+            <PasswordField
+              key={mode}
+              name="password"
+              login={mode === "login"}
               label={mode === "reset-password" ? "New password" : "Password"}
-            >
-              <input
-                name="password"
-                type="password"
-                autoComplete={
-                  mode === "login" ? "current-password" : "new-password"
-                }
-                required
-                minLength={mode === "login" ? 1 : 12}
-                maxLength={72}
-              />
-            </Field>
+            />
           )}
           {(register || mode === "reset-password") && (
             <>
               <p className="small muted">
-                Use 12 or more characters with uppercase, lowercase, a number
+                Use 8 or more characters with uppercase, lowercase, a number
                 and a symbol (maximum 72 bytes).
               </p>
-              <Field label="Confirm password">
-                <input
-                  name="confirmPassword"
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  maxLength={72}
-                />
-              </Field>
+              <PasswordField name="confirmPassword" label="Confirm password" />
             </>
           )}
           {error && <p role="alert">{error}</p>}

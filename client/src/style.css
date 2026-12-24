@@ -887,6 +887,26 @@ footer span:first-child {
   display: block;
   margin: 16px 0;
 }
+.password-entry {
+  position: relative;
+}
+.field .password-entry input {
+  padding-right: 74px;
+}
+.password-entry button {
+  position: absolute;
+  inset: 3px 3px 3px auto;
+  min-width: 64px;
+  background: transparent;
+  color: var(--indigo);
+  border: 0;
+  border-radius: 7px;
+  font-weight: 600;
+}
+.password-entry button:hover {
+  background: var(--tint);
+}
+.field > label,
 .field > span {
   display: block;
   font-size: 12px;
